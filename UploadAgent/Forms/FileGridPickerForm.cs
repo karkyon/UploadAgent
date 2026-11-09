@@ -219,7 +219,7 @@ namespace UploadAgent.Forms
                     ForeColor = ColorSlate700,
                 };
 
-                var chk = new WebCheckBox { Top = ThumbH + 36, Left = 8, Checked = true };
+                var chk = new WebCheckBox { Top = ThumbH + 36, Left = 8, Checked = false };
                 chk.CheckedChanged += (s, e) => { card.Invalidate(); };
                 _checkBoxes[path] = chk;
 
