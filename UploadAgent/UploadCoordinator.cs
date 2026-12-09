@@ -565,7 +565,9 @@ namespace UploadAgent
                         destFolderPath = Path.Combine(trashDir, destFolderName);
                     }
 
-                    Directory.Move(sourceFolderPath, destFolderPath);
+                    // ★No.108: USB(E:等)→Trash(C:)のようにドライブが違うと Directory.Move は IOException で必ず失敗し、
+                    //   USBにフォルダが残っていた。ドライブが違う場合は「コピー→全件照合→元を削除」で移動する。
+                    MoveDirectoryAcrossVolumes(sourceFolderPath, destFolderPath);
                     _logger.Info($"LOCAL_TRASH_FOLDER_OK src=\"{sourceFolderPath}\" dst=\"{destFolderPath}\"");
 
                     // 各ファイル結果のlocalDeletedフラグも更新しておく(UI表示の整合性のため)
@@ -587,6 +589,60 @@ namespace UploadAgent
             }
 
             return response;
+        }
+
+        // ── フォルダ移動（ドライブ跨ぎ対応）──────────────────────
+        //   同じドライブなら Directory.Move。違うドライブなら全ファイルをコピーしてサイズを照合し、
+        //   すべて一致したときだけ元フォルダを削除する（途中で失敗したら元は残し、コピー先を片付けて例外を投げる）。
+        internal static void MoveDirectoryAcrossVolumes(string sourceDir, string destDir)
+        {
+            var srcFull = Path.GetFullPath(sourceDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var dstFull = Path.GetFullPath(destDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var srcRoot = Path.GetPathRoot(srcFull) ?? "";
+            var dstRoot = Path.GetPathRoot(dstFull) ?? "";
+            if (string.Equals(srcRoot, dstRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                Directory.Move(srcFull, dstFull);
+                return;
+            }
+
+            if (Directory.Exists(dstFull))
+                throw new IOException($"移動先のフォルダが既にあります: {dstFull}");
+            try
+            {
+                CopyDirectoryVerified(srcFull, dstFull);
+            }
+            catch
+            {
+                try { if (Directory.Exists(dstFull)) Directory.Delete(dstFull, true); } catch { }
+                throw;
+            }
+
+            // 読み取り専用属性が付いていると削除できないため外してから削除する
+            foreach (var f in Directory.GetFiles(srcFull, "*", SearchOption.AllDirectories))
+            {
+                try { File.SetAttributes(f, FileAttributes.Normal); } catch { }
+            }
+            Directory.Delete(srcFull, true);
+        }
+
+        private static void CopyDirectoryVerified(string srcDir, string dstDir)
+        {
+            Directory.CreateDirectory(dstDir);
+            foreach (var file in Directory.GetFiles(srcDir))
+            {
+                var dst = Path.Combine(dstDir, Path.GetFileName(file));
+                File.Copy(file, dst, false);
+                try { File.SetAttributes(dst, FileAttributes.Normal); } catch { } // Trashの一括クリアで消せるように
+                var a = new FileInfo(file).Length;
+                var b = new FileInfo(dst).Length;
+                if (a != b)
+                    throw new IOException($"コピー後のサイズが一致しません: {file} ({a} != {b})");
+            }
+            foreach (var sub in Directory.GetDirectories(srcDir))
+            {
+                CopyDirectoryVerified(sub, Path.Combine(dstDir, Path.GetFileName(sub)));
+            }
         }
 
         // ★変更: folderName/skipLocalTrash/uploadPath引数を追加。
